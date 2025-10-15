@@ -1,0 +1,11 @@
+fastapi==0.117.1
+uvicorn==0.37.0
+PyMuPDF
+google
+PyPDF2
+fpdf2
+sumy
+google-genai
+google-generativeai
+nltk
+vertexai

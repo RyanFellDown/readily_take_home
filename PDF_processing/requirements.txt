@@ -1,0 +1,8 @@
+PyMuPDF
+google
+pypdf2 fpdf2
+sumy
+google-genai
+google-generativeai
+nltk
+#python -c "import nltk; nltk.download('punkt')"
