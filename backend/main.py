@@ -35,8 +35,11 @@ async def policyAnalysis(file: UploadFile = File(...)):
     print("receieved the file!")
 
     try:
+        """
         print("attempting to read in the pdf...")
-        pdf_read_in.findQuestionsPDF(tmp_path)
+        doc_data = pdf_read_in.normalizePDFText(tmp_path)
+        pdf_read_in.returnNumberedQuestions(doc_data)
+
 
         print("done reading the file! answering questions...")
         pdf_answer_questions.answerQuestion()
@@ -47,8 +50,31 @@ async def policyAnalysis(file: UploadFile = File(...)):
         parsed = [json.loads(item) for item in policyAnswers]
 
         print("got the answers!")
+        """
+        print("attempting to read in the pdf...")
+        doc_data = pdf_read_in.normalizePDFText(tmp_path)
+        pdf_read_in.returnNumberedQuestions(doc_data)
 
-        return parsed
+        retrieval_results = pdf_answer_questions.embedQuestions()
+
+        answers = pdf_answer_questions.answer_all_questions_parallel(retrieval_results, max_workers=8)
+
+        print(answers)
+
+        with open("../data/Cleaned Files/final_answers.json", "w") as outfile:
+            json.dump(answers, outfile)
+
+        # Convert string → Python list
+        newAnswer = []
+        for answer in answers:
+            newAnswer.append(answer.replace("```json", "").replace("```", "").strip())
+
+        newAnswer.sort(key=lambda q: int(q["question_number"]))
+
+        print("got the answers!")
+
+
+        return newAnswer
 
     except subprocess.CalledProcessError as e:
         return JSONResponse(

@@ -1,6 +1,8 @@
 PyMuPDF
 google
 pypdf2 fpdf2
+faiss-cpu
+pypdf
 sumy
 google-genai
 google-generativeai

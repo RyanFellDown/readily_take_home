@@ -1,11 +1,16 @@
 from vertexai.preview.generative_models import GenerativeModel
+from vertexai.preview.language_models import TextEmbeddingModel
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import numpy as np
 import vertexai
+import pickle
+import faiss
 import json
 import re
 import os
 
 #These lines all load in the environment, the project, and which models to use.
-os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = r"C:\Users\ryanf\Documents\Readily_Project_Ryan_Fell\data\Cleaned Files\lucid-office-475121-v0-e7d6eec25a29.json"
+os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = r"C:\Users\ryanf\AppData\Roaming\gcloud\application_default_credentials.json"
 
 vertexai.init(
     project="lucid-office-475121-v0",
@@ -13,18 +18,122 @@ vertexai.init(
 )
 
 #PDF analysis should use the image version of Gemini for best recognition and speed; the analysis part will use flash-lite for equal speed and analysis accuracy.
-modelAnalysis = GenerativeModel("publishers/google/models/gemini-2.5-flash-lite")
-
+embeddedModel = TextEmbeddingModel.from_pretrained("publishers/google/models/gemini-embedding-001")
+modelAnalysis = GenerativeModel("publishers/google/models/gemini-2.5-flash")
 
 #   This function takes in the list of numbered questions, analyzes them, and then compares that to the condensed
 #   or summarized policy data. If it's true, it states this along with the evidence pointing to that. If false,
 #   it simply returns false.
-def answerQuestion():
-    policies_condensed_path = "../data/Cleaned Files/policies_summarized.json"
-    questions = json.load(open('../data/Cleaned Files/extracted_questions.json'))
 
-    with open(policies_condensed_path, 'r') as f:
-        data = json.load(f)
+def embedQuestions():
+    top_k = 4
+    np.random.seed(42)
+    faiss.omp_set_num_threads(1)
+
+    index = faiss.read_index("../data/Cleaned Files/embeddings.index")
+    with open("../data/Cleaned Files/chunks.pkl", "rb") as f:
+        chunks = pickle.load(f)
+
+    with open("../data/Cleaned Files/extracted_questions.json", "r", encoding="utf-8") as f:
+        questions = json.load(f)
+
+    # Batch embed all questions at once
+    embeddings = embeddedModel.get_embeddings(questions)
+    q_vectors = np.array([e.values for e in embeddings], dtype="float32")
+    faiss.normalize_L2(q_vectors)
+
+    # Retrieve top chunks for each question
+    D, I = index.search(q_vectors, top_k)
+
+    retrieval_results = []
+    for q, indices in zip(questions, I):
+        context = "\n\n".join(chunks[i] for i in indices)
+        retrieval_results.append({"question": q, "context": context})
+
+
+    return retrieval_results
+
+
+def answerQuestion(retrieval_results, question, context):
+    # Build a prompt for the LLM
+    prompt = f"""
+                You are a compliance auditor reviewing policy documents.
+                Each question asks whether there is a policy that supports it.
+                Make sure to return {len(retrieval_results)} questions, one answer for each question.
+
+                Instructions:
+                1. Read the questions carefully from each index in the list provided. Determine the length of the list and respond with that many answers.
+                2. Determine if each question is explicitly or implicitly answered by a policy, searching for answers ONLY from the provided context.
+                3. For each question in the list, respond with:
+                    - "supported" if the policy clearly addresses it (explicitly or implicitly).
+                    - "contradicted" if the policy conflicts with it.
+                    - "not_mentioned" if it is not addressed at all.
+                4. If supported, quote the relevant part of the policy in the explanation. Limit it to 4 sentences maximum.
+                5. If not supported, then just return 'N/A' in the explanation.
+
+
+                Respond **only** with valid JSON (no markdown, no code blocks, no backticks).  
+                Format each answer, whether supported, contradicted, or not mentioned, for each question from the list exactly as:
+
+                "question_number": "...",
+                "status": "supported / contradicted / not_mentioned",
+                "explanation": "..."
+
+                Question:
+                {question}
+
+                Context:
+                {context}
+                """
+
+    # Generate a response with low randomness with temperature set to 0.
+    try:
+        response = modelAnalysis.generate_content(prompt, generation_config={"temperature": 0}).text.strip()
+        return response
+    except Exception as e:
+        return {"question": question, "error": str(e)}
+
+
+
+
+    # Build a prompt for the LLM
+    prompt = f"""
+        You are a compliance auditor reviewing policy documents.
+        Each question asks whether there is a policy that supports it.
+        Make sure to return {len(retrieval_results)} questions, one answer for each question.
+            
+        Instructions:
+        1. Read the questions carefully from each index in the list provided. Determine the length of the list and respond with that many answers.
+        2. Determine if each question is explicitly or implicitly answered by a policy, searching for answers ONLY from the provided context.
+        3. For each question in the list, respond with:
+            - "supported" if the policy clearly addresses it (explicitly or implicitly).
+            - "contradicted" if the policy conflicts with it.
+            - "not_mentioned" if it is not addressed at all.
+        4. If supported, quote the relevant part of the policy in the explanation.
+        5. If not supported, then just return 'N/A' in the explanation.
+            
+            
+        Respond **only** with valid JSON (no markdown, no code blocks, no backticks).  
+        Format each answer, whether supported, contradicted, or not mentioned, for each question from the list exactly as:
+            
+        "question_number": "...",
+        "status": "supported / contradicted / not_mentioned",
+        "explanation": "..."
+        
+        Questions and provided context are:
+        
+        """
+
+    i = 0
+    for pair in retrieval_results:
+        prompt += f"Question {i + 1}: {pair['question']}\nContext:\n{pair['context']}\n\n"
+        i+=1
+
+    # Generate answer
+    return modelAnalysis.generate_content(prompt).text.strip()
+
+
+    questions = json.load(open('../data/Cleaned Files/extracted_questions.json'))
     answers = []
     """
     batch_size = 5
@@ -133,3 +242,22 @@ def answerQuestion():
 
     with open("../data/Cleaned Files/final_answers.json", "w") as outfile:
         json.dump(answers, outfile)
+
+
+def answer_all_questions_parallel(retrieval_results, max_workers=8):
+    results = []
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_to_question = {
+            executor.submit(
+                answerQuestion,
+                retrieval_results,
+                r["question"],
+                r["context"]
+            ): r for r in retrieval_results
+        }
+
+        for future in as_completed(future_to_question):
+            result = future.result()
+            results.append(result)
+
+    return results

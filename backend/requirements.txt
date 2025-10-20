@@ -3,6 +3,8 @@ uvicorn==0.37.0
 PyMuPDF
 google
 PyPDF2
+pypdf
+faiss-cpu
 fpdf2
 sumy
 google-genai
